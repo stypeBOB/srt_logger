@@ -49,20 +49,31 @@ class FfmpegRecorder:
         self,
         ffmpeg_bin: Path,
         output_path: Path,
+        segment_minutes: float | None = None,
         extra_args: list[str] | None = None,
         on_warning: Callable[[str], None] | None = None,
     ) -> None:
         self.ffmpeg_bin = ffmpeg_bin
         self.output_path = output_path
+        self.segment_minutes = segment_minutes
         self.extra_args = list(extra_args or [])
         self.on_warning = on_warning
 
         self._lock = threading.Lock()
-        self._status = RecorderStatus(recording=False, output_path=str(output_path))
+        self._status = RecorderStatus(recording=False, output_path=str(self.resolved_output_path()))
         self._proc: subprocess.Popen[bytes] | None = None
         self._queue: queue.Queue[bytes | None] = queue.Queue(maxsize=4096)
         self._stop_event = threading.Event()
         self._threads: list[threading.Thread] = []
+
+    def resolved_output_path(self) -> Path:
+        """Return the actual FFmpeg output path (adds `_%03d` when segmenting)."""
+        if self.segment_minutes is None or self.segment_minutes <= 0:
+            return self.output_path
+        if "%" in self.output_path.stem:
+            return self.output_path
+        suffix = self.output_path.suffix or ".ts"
+        return self.output_path.with_name(f"{self.output_path.stem}_%03d{suffix}")
 
     def build_command(self) -> list[str]:
         cmd = [
@@ -89,11 +100,38 @@ class FfmpegRecorder:
             "-c",
             "copy",
         ]
-        # If the user explicitly chooses .mp4, make it crash-resilient with fragmented moov
-        if self.output_path.suffix.lower() == ".mp4":
+        suffix = self.output_path.suffix.lower()
+        if self.segment_minutes is not None and self.segment_minutes > 0:
+            seg_seconds = self.segment_minutes * 60.0
+            seg_str = f"{seg_seconds:.3f}".rstrip("0").rstrip(".")
+            seg_fmt_map = {
+                ".ts": "mpegts",
+                ".m2ts": "mpegts",
+                ".mkv": "matroska",
+                ".mp4": "mp4",
+            }
+            seg_fmt = seg_fmt_map.get(suffix, "mpegts")
+            cmd += [
+                "-f",
+                "segment",
+                "-segment_format",
+                seg_fmt,
+                "-segment_time",
+                seg_str,
+                "-reset_timestamps",
+                "1",
+            ]
+            if seg_fmt == "mp4":
+                cmd += [
+                    "-segment_format_options",
+                    "movflags=+frag_keyframe+empty_moov+default_base_moof",
+                ]
+        elif suffix == ".mp4":
+            # If the user explicitly chooses .mp4, make it crash-resilient with fragmented moov
             cmd += ["-movflags", "+frag_keyframe+empty_moov+default_base_moof"]
+
         cmd += self.extra_args
-        cmd.append(str(self.output_path))
+        cmd.append(str(self.resolved_output_path()))
         return cmd
 
     def start(self) -> None:
@@ -237,6 +275,7 @@ class FfplayPreview:
         cmd = [
             str(self.ffplay_bin),
             "-hide_banner",
+            "-nostats",
             "-loglevel",
             "error",
             "-fflags",
@@ -247,10 +286,15 @@ class FfplayPreview:
             self.title,
             input_url,
         ]
+        # Detach ffplay from the parent Windows console so SDL2/console polling
+        # cannot make the Rich terminal dashboard blink or flash.
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         self._proc = subprocess.Popen(
             cmd,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
         )
 
     def stop(self) -> None:

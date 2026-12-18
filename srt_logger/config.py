@@ -35,6 +35,7 @@ class MonitorConfig:
 
     srt_url: str
     record_path: Path | None = None
+    segment_minutes: float | None = None
     preview: bool = False
     log_dir: Path = field(default_factory=lambda: Path("logs"))
     session_name: str | None = None

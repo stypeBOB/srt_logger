@@ -64,7 +64,8 @@ python -m srt_logger "srt://0.0.0.0:9000?mode=listener&latency=60" --pts-gap-ms 
 | Flag | Default | Description |
 | :--- | :--- | :--- |
 | `srt_url` | *(required)* | Full `srt://...` URI (caller, listener, or rendezvous). |
-| `-r`, `--record PATH` | `None` | Record stream with `ffmpeg -c copy` (prefer `.mkv` or `.ts`). |
+| `-r`, `--record PATH` | `None` | Record stream with `ffmpeg -c copy` (prefer `.ts` or `.mkv`). |
+| `--segment-minutes N` | `None` | Split `--record` into numbered segments (e.g. `capture_000.ts`, `capture_001.ts`) every `N` minutes. |
 | `--preview` | `False` | Open a low-latency `ffplay` live preview window. |
 | `--log-dir PATH` | `logs/` | Base directory where timestamped session folders are created. |
 | `--session-name NAME` | `None` | Optional suffix added to the session log folder name. |

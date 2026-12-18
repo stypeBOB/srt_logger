@@ -48,7 +48,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--record",
         type=Path,
         default=None,
-        help="Optional output video file recorded with `ffmpeg -c copy` (prefer .mkv or .ts).",
+        help="Optional output video file recorded with `ffmpeg -c copy` (prefer .ts or .mkv).",
+    )
+    parser.add_argument(
+        "--segment-minutes",
+        type=float,
+        default=None,
+        help="Split --record output into numbered files (e.g. capture_000.ts, capture_001.ts) every N minutes.",
     )
     parser.add_argument(
         "--preview",
@@ -227,6 +233,7 @@ def run_session(config: MonitorConfig) -> int:
         recorder = FfmpegRecorder(
             ffmpeg_bin=ffmpeg_bin,
             output_path=config.record_path,
+            segment_minutes=config.segment_minutes,
             extra_args=config.extra_ffmpeg_args,
             on_warning=lambda msg: analyzer.on_ffmpeg_warning(msg, current_timecode()),
         )
@@ -260,10 +267,12 @@ def run_session(config: MonitorConfig) -> int:
         on_lifecycle=handle_lifecycle,
     )
 
+    display_record_path = recorder.resolved_output_path() if recorder is not None else config.record_path
+
     ui = DashboardUI(
         srt_url=config.srt_url,
         log_dir=logger.session_dir,
-        record_path=config.record_path,
+        record_path=display_record_path,
         preview=config.preview,
         plain=config.plain,
         beep=config.beep,
@@ -326,7 +335,7 @@ def run_session(config: MonitorConfig) -> int:
 
         summary = analyzer.build_summary(
             srt_url=config.srt_url,
-            record_path=str(config.record_path) if config.record_path else None,
+            record_path=str(display_record_path) if display_record_path else None,
         )
         summary_path = logger.write_summary(summary)
         logger.close()
@@ -342,6 +351,7 @@ def main(argv: list[str] | None = None) -> int:
     config = MonitorConfig(
         srt_url=args.srt_url,
         record_path=args.record,
+        segment_minutes=args.segment_minutes,
         preview=args.preview,
         log_dir=args.log_dir,
         session_name=args.session_name,

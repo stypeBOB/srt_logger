@@ -106,10 +106,10 @@ class DashboardUI:
         self._live = Live(
             self._render_waiting(),
             console=self.console,
-            refresh_per_second=4,
+            auto_refresh=False,
             transient=False,
         )
-        self._live.start()
+        self._live.start(refresh=True)
 
     def update(
         self,
@@ -125,7 +125,7 @@ class DashboardUI:
         if self.plain:
             self._print_plain(tick, new_events, rec_status)
         elif self._live is not None:
-            self._live.update(self._build_dashboard(tick, rec_status))
+            self._live.update(self._build_dashboard(tick, rec_status), refresh=True)
 
     def _print_plain(
         self,
