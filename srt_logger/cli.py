@@ -134,6 +134,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Low-bitrate warning floor in Mbps (0 disables; default: 0.10).",
     )
     parser.add_argument(
+        "--connect-grace",
+        type=float,
+        default=3.0,
+        help="Seconds after SRT connect/reconnect to ignore startup sync/ramp anomalies (default: 3.0).",
+    )
+    parser.add_argument(
         "--srt-bin",
         type=Path,
         default=None,
@@ -355,6 +361,7 @@ def main(argv: list[str] | None = None) -> int:
             stall_timeout_sec=args.stall_timeout,
             pts_gap_ms=args.pts_gap_ms,
             min_bitrate_mbps=args.min_bitrate,
+            connect_grace_sec=max(0.0, args.connect_grace),
         ),
     )
     return run_session(config)

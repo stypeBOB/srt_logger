@@ -96,6 +96,64 @@ def test_pts_gap_marks_degraded() -> None:
         datagrams=50,
         pts_gaps=[TimestampGap(pid=0x0100, label="H.264 video (0x0100)", delta_ms=350.0, kind="jump")],
     )
-    tick, ev = analyzer.evaluate_tick(ts_win, "00:00:01.000", now_mono=10.5)
+    # Past default 3.0s connect grace window
+    tick, ev = analyzer.evaluate_tick(ts_win, "00:00:04.000", now_mono=14.0)
     assert tick.state == HealthState.DEGRADED
     assert any(e.category == "TS_PTS_GAP" for e in ev)
+
+
+def test_belated_only_packets_do_not_trigger_srt_drop() -> None:
+    analyzer = StreamAnalyzer(Thresholds(connect_grace_sec=0.0))
+
+    # Baseline healthy tick
+    analyzer.on_srt_snapshot(_snap(t=10.0, pkts=1000))
+    tick1, ev1 = analyzer.evaluate_tick(TsWindowStats(datagrams=100), "00:00:01.000", now_mono=11.0)
+    assert tick1.state == HealthState.HEALTHY
+    assert ev1 == []
+
+    # Belated packets with 0 dropped and small loss (< 5 retrans, < 1% loss) -> stays HEALTHY, no SRT_DROP
+    analyzer.on_srt_snapshot(_snap(t=12.0, pkts=2000, lost=3, retrans=3, dropped=0, belated=2))
+    tick2, ev2 = analyzer.evaluate_tick(TsWindowStats(datagrams=100), "00:00:02.000", now_mono=12.0)
+    assert tick2.state == HealthState.HEALTHY
+    assert tick2.delta_dropped == 0
+    assert tick2.delta_belated == 2
+    assert analyzer.total_belated == 2
+    assert not any(e.category == "SRT_DROP" for e in ev2)
+
+    # Belated packets alongside a larger recovered retransmit burst -> WARN SRT_RETRANS_SPIKE, still not SRT_DROP
+    analyzer.on_srt_snapshot(_snap(t=13.0, pkts=3000, lost=23, retrans=23, dropped=0, belated=5))
+    tick3, ev3 = analyzer.evaluate_tick(TsWindowStats(datagrams=100), "00:00:03.000", now_mono=13.0)
+    assert tick3.state == HealthState.DEGRADED
+    assert not any(e.category == "SRT_DROP" for e in ev3)
+    assert any(e.category == "SRT_RETRANS_SPIKE" and e.severity == "WARN" for e in ev3)
+
+
+def test_connect_grace_suppresses_startup_noise_and_alerts_after_grace() -> None:
+    analyzer = StreamAnalyzer(Thresholds(connect_grace_sec=3.0))
+
+    # Initial connect burst at t=10.0 -> evaluated at t=11.0 (inside 3.0s grace window)
+    analyzer.on_srt_snapshot(_snap(sid=1, t=10.0, pkts=1000, lost=50, retrans=48, dropped=0, buf=10, latency=500))
+    startup_ts = TsWindowStats(
+        datagrams=100,
+        cc_errors=[CcError(pid=0x0020, label="PMT", expected=2, actual=8)],
+        pts_gaps=[TimestampGap(pid=0x0041, label="H.264 video (0x0041)", delta_ms=247684.6, kind="jump")],
+    )
+    tick1, ev1 = analyzer.evaluate_tick(startup_ts, "00:00:01.000", now_mono=11.0)
+    assert tick1.state == HealthState.HEALTHY
+    assert ev1 == []
+    assert analyzer.total_cc_errors == 0
+    assert analyzer.total_pts_gaps == 0
+    assert analyzer.min_buf_ms is None
+
+    # After grace window elapses (t=14.0 >= 10.0 + 3.0), real anomalies ARE reported
+    analyzer.on_srt_snapshot(_snap(sid=1, t=14.0, pkts=2000, lost=75, retrans=73, dropped=0, buf=495, latency=500))
+    steady_ts = TsWindowStats(
+        datagrams=100,
+        cc_errors=[CcError(pid=0x0041, label="H.264 video (0x0041)", expected=1, actual=3)],
+    )
+    tick2, ev2 = analyzer.evaluate_tick(steady_ts, "00:00:04.000", now_mono=14.0)
+    assert tick2.state == HealthState.DROP
+    assert analyzer.total_cc_errors == 1
+    assert analyzer.min_buf_ms == 495
+    assert any(e.category == "TS_CC_ERROR" for e in ev2)
+    assert any(e.category == "SRT_RETRANS_SPIKE" for e in ev2)

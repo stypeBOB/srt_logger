@@ -25,6 +25,8 @@ class Thresholds:
     pts_gap_ms: float = 200.0
     # Seconds a previously active audio/video PID can go silent before warning
     pid_dropout_sec: float = 3.0
+    # Seconds after initial SRT connect/reconnect to suppress startup sync/ramp artifacts
+    connect_grace_sec: float = 3.0
 
 
 @dataclass

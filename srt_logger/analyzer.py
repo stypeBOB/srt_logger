@@ -226,6 +226,13 @@ class StreamAnalyzer:
             recv_buf_ms = 0
             latency_ms = 0
 
+            in_connect_grace = (
+                connected
+                and self._connected_since_mono is not None
+                and self.thresholds.connect_grace_sec > 0
+                and (now - self._connected_since_mono) < self.thresholds.connect_grace_sec
+            )
+
             if snap is not None and connected:
                 sid = snap.sid
                 bitrate_mbps = snap.recv_bitrate_mbps
@@ -256,7 +263,7 @@ class StreamAnalyzer:
                 self.total_belated += delta_belated
                 if rtt_ms > self.peak_rtt_ms:
                     self.peak_rtt_ms = rtt_ms
-                if self._connected_since_mono is not None and (now - self._connected_since_mono) > 2.0:
+                if not in_connect_grace and delta_packets > 0:
                     if self.min_buf_ms is None or recv_buf_ms < self.min_buf_ms:
                         self.min_buf_ms = recv_buf_ms
 
@@ -264,10 +271,17 @@ class StreamAnalyzer:
             if ts_window.datagrams > 0:
                 self._last_packet_mono = now
 
-            delta_cc = len(ts_window.cc_errors)
-            delta_pts = len(ts_window.pts_gaps)
-            delta_tei = ts_window.tei_errors
-            delta_sync = ts_window.sync_errors
+            if in_connect_grace:
+                # Ignore MPEG-TS join/sync artifacts while the stream settles after connect
+                delta_cc = 0
+                delta_pts = 0
+                delta_tei = 0
+                delta_sync = 0
+            else:
+                delta_cc = len(ts_window.cc_errors)
+                delta_pts = len(ts_window.pts_gaps)
+                delta_tei = ts_window.tei_errors
+                delta_sync = ts_window.sync_errors
 
             self.total_cc_errors += delta_cc
             self.total_pts_gaps += delta_pts
@@ -313,8 +327,9 @@ class StreamAnalyzer:
                         )
                     )
 
-            # 2. True SRT packet drops (unrecovered / too-late drops)
-            if delta_dropped > 0 or delta_belated > 0:
+            # 2. True SRT packet drops (unrecovered / too-late drops; belated-only packets
+            # are late duplicates after retransmission and not media drops)
+            if delta_dropped > 0:
                 events.append(
                     DropEvent(
                         timestamp_iso=now_iso,
@@ -338,9 +353,11 @@ class StreamAnalyzer:
                     )
                 )
 
-            # 3. Recovered packet loss / retransmit spike (early warning)
-            elif (delta_lost > 0 or delta_retrans > 0) and (
-                loss_pct >= self.thresholds.warn_loss_pct or delta_retrans >= 5
+            # 3. Recovered packet loss / retransmit spike (early warning, after connect grace)
+            elif (
+                not in_connect_grace
+                and (delta_lost > 0 or delta_retrans > 0)
+                and (loss_pct >= self.thresholds.warn_loss_pct or delta_retrans >= 5)
             ):
                 events.append(
                     DropEvent(
@@ -379,12 +396,8 @@ class StreamAnalyzer:
                 elif rtt_ms <= rtt_limit * 0.85 and self._rtt_high_active:
                     self._rtt_high_active = False
 
-                # 5. Receive buffer running low (only after 2s warm-up)
-                warmed_up = (
-                    self._connected_since_mono is not None
-                    and (now - self._connected_since_mono) > 2.5
-                    and delta_packets > 0
-                )
+                # 5. Receive buffer running low (only after connect warm-up)
+                warmed_up = not in_connect_grace and delta_packets > 0
                 buf_floor = latency_ms * self.thresholds.warn_buf_latency_ratio
                 if warmed_up and recv_buf_ms < buf_floor and not self._buf_low_active:
                     self._buf_low_active = True
@@ -401,14 +414,13 @@ class StreamAnalyzer:
                 elif recv_buf_ms >= buf_floor * 1.5 and self._buf_low_active:
                     self._buf_low_active = False
 
-            # 6. Bitrate cliff while connected & not stalled
+            # 6. Bitrate cliff while connected & not stalled (after connect warm-up)
             if (
                 connected
                 and not stalled_now
+                and not in_connect_grace
                 and self.thresholds.min_bitrate_mbps > 0
                 and snap is not None
-                and self._connected_since_mono is not None
-                and (now - self._connected_since_mono) > 2.5
             ):
                 if bitrate_mbps < self.thresholds.min_bitrate_mbps and not self._bitrate_low_active:
                     self._bitrate_low_active = True
@@ -525,7 +537,7 @@ class StreamAnalyzer:
             elif not connected or stalled_now:
                 state = HealthState.SIGNAL_LOST
                 self.outage_seconds += 1
-            elif delta_dropped > 0 or delta_belated > 0 or delta_cc > 0 or delta_tei > 0 or delta_sync > 0:
+            elif delta_dropped > 0 or delta_cc > 0 or delta_tei > 0 or delta_sync > 0:
                 state = HealthState.DROP
                 self.degraded_seconds += 1
             elif (
@@ -534,7 +546,7 @@ class StreamAnalyzer:
                 or self._buf_low_active
                 or self._bitrate_low_active
                 or bool(self._dropped_out_pids)
-                or loss_pct >= self.thresholds.warn_loss_pct
+                or (not in_connect_grace and loss_pct >= self.thresholds.warn_loss_pct)
             ):
                 state = HealthState.DEGRADED
                 self.degraded_seconds += 1
