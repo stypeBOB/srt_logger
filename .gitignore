@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Local portable binaries (re-fetched via scripts/fetch_srt.py)
+bin/
+
+# Runtime outputs
+logs/
+recordings/
+*.mkv
+*.ts
+*.mp4
+*.flv
+*.log
+*.jsonl
+*.csv
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
