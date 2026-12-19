@@ -101,8 +101,9 @@ By passing `-f` (`-fullstats`), `srt-live-transmit` reports cumulative totals pe
 * **`events.jsonl`** stores variable-detail discrete incidents (one JSON object per line, flushed immediately on write). Because it is append-only, **a power failure or hard crash never corrupts previously logged events**.
 * **`events.csv`** mirrors `events.jsonl` in flat tabular form for quick spreadsheet filtering.
 
-### Container choice & local transport safety
-* Recording to **`.mkv`** or **`.ts`** is strongly recommended because both remain playable up to the exact moment of an unexpected crash or abort. If `.mp4` is chosen, `FfmpegRecorder` automatically adds `-movflags +frag_keyframe+empty_moov+default_base_moof` so the file stays crash-resilient.
+### Container choice, segmentation & local transport safety
+* Recording to **`.ts`** (native MPEG-TS pass-through) or **`.mkv`** is strongly recommended because both remain playable up to the exact moment of an unexpected crash or abort. If `.mp4` is chosen, `FfmpegRecorder` automatically adds `-movflags +frag_keyframe+empty_moov+default_base_moof` so the file stays crash-resilient.
+* **Keyframed segmentation (`--segment-minutes`):** Uses FFmpeg's `-f segment -segment_format mpegts -reset_timestamps 1` with `-c copy` so multi-hour captures split into manageable numbered files (`capture_000.ts`, `capture_001.ts`, ...) with zero frame loss and zero SRT interruption. For `.ts`/`.m2ts` segments, `FfmpegRecorder` also adds `-bsf:v dump_extra=freq=keyframe` so every segment starts with inline H.264/HEVC `SPS`/`PPS` headers (ensuring strict NLEs like DaVinci Resolve recognize `_001.ts`, `_002.ts`, etc. natively even on encoders that emit non-IDR intra-refresh keyframes). Because FFmpeg's segment muxer outputs `total_size=N/A` in `-progress`, `FfmpegRecorder.status()` sums the actual on-disk sizes of this session's segment files.
 * Python receives MPEG-TS from `srt-live-transmit` using a 4 MB loopback UDP receive buffer (`SO_RCVBUF`), then feeds `ffmpeg -f mpegts -i pipe:0` directly over stdin through a bounded 4096-datagram queue. Piping via stdin avoids a second UDP hop (zero local packet drops to disk) and allows instant, clean container finalization on `Ctrl+C` simply by sending EOF — even if the upstream SRT source is silent.
 * Audio PES packets in MPEG-TS commonly aggregate ~200–250 ms of AAC frames per PES header, so audio PIDs automatically use a wider PTS gap threshold (`max(pts_gap_ms * 2.5, 500 ms)`) while video PIDs use the tighter `pts_gap_ms` (default `200 ms`).
 
@@ -116,7 +117,7 @@ Each 1-second tick evaluates to one of five states (highest severity wins):
 | :--- | :--- |
 | **`WAITING`** | Startup — no SRT connection and no packets received yet. |
 | **`SIGNAL_LOST`** | SRT socket disconnected, or 0 packets received for `>= stall_timeout_sec`. |
-| **`DROP`** | Any unrecovered SRT drop (`delta_dropped > 0` or `delta_belated > 0`) OR any MPEG-TS CC / TEI / sync error. |
+| **`DROP`** | Any unrecovered SRT drop (`delta_dropped > 0`) OR any MPEG-TS CC / TEI / sync error (after initial connect grace). |
 | **`DEGRADED`** | Early warnings without confirmed packet drops: recovered loss `>= warn_loss_pct`, RTT `> 40%` of negotiated latency, receive buffer `< 20%` of latency (after warm-up), bitrate `< min_bitrate`, PTS/DTS jump `> pts_gap_ms`, or an active media PID silent for `>= 3s`. |
 | **`HEALTHY`** | Connected, flowing, and all transport + MPEG-TS checks clean. |
 

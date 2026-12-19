@@ -44,8 +44,18 @@ python -m srt_logger "srt://0.0.0.0:9000?mode=listener&latency=120" --session-na
 
 ### Record + Live Preview Window + Audible Drop Alert
 ```powershell
-python -m srt_logger "srt://0.0.0.0:9000?mode=listener&latency=120" --record recordings/live.mkv --preview --beep
+python -m srt_logger "srt://0.0.0.0:9000?mode=listener&latency=500" --record recordings/live.ts --preview --beep
 ```
+
+### Long Recording Split Into Numbered Segments (`--segment-minutes`)
+Split multi-hour captures cleanly on keyframes with zero transcoding (`capture_000.ts`, `capture_001.ts`, ...):
+```powershell
+python -m srt_logger "srt://0.0.0.0:9000?mode=listener&latency=1000" --record recordings/capture.ts --segment-minutes 30 --preview
+```
+* Accepts decimals for quick testing (e.g., `--segment-minutes 1` or `--segment-minutes 0.5`).
+* Automatically injects inline `SPS`/`PPS` headers on every `.ts` segment keyframe (`-bsf:v dump_extra=freq=keyframe`) so strict NLEs like **DaVinci Resolve** recognize `_001.ts`, `_002.ts`, etc. cleanly.
+* Give each session a fresh base filename (since FFmpeg starts numbering at `_000`).
+* Event logs stay in one continuous session folder (`logs/<timestamp>/`) with cumulative `rec_timecode`.
 
 ### Plain Text Output (For Redirecting to a Log or Non-Interactive Shell)
 ```powershell
