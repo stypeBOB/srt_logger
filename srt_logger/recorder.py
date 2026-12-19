@@ -5,6 +5,7 @@ from __future__ import annotations
 import queue
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -61,6 +62,7 @@ class FfmpegRecorder:
 
         self._lock = threading.Lock()
         self._status = RecorderStatus(recording=False, output_path=str(self.resolved_output_path()))
+        self._started_wall: float = 0.0
         self._proc: subprocess.Popen[bytes] | None = None
         self._queue: queue.Queue[bytes | None] = queue.Queue(maxsize=4096)
         self._stop_event = threading.Event()
@@ -121,7 +123,11 @@ class FfmpegRecorder:
                 "-reset_timestamps",
                 "1",
             ]
-            if seg_fmt == "mp4":
+            if seg_fmt == "mpegts":
+                # Ensure every .ts segment begins with inline SPS/PPS headers so strict
+                # NLEs (e.g. DaVinci Resolve) recognize _001.ts, _002.ts, etc. cleanly.
+                cmd += ["-bsf:v", "dump_extra=freq=keyframe"]
+            elif seg_fmt == "mp4":
                 cmd += [
                     "-segment_format_options",
                     "movflags=+frag_keyframe+empty_moov+default_base_moof",
@@ -136,6 +142,7 @@ class FfmpegRecorder:
 
     def start(self) -> None:
         self.output_path.parent.mkdir(parents=True, exist_ok=True)
+        self._started_wall = time.time()
         cmd = self.build_command()
         self._proc = subprocess.Popen(
             cmd,
@@ -219,16 +226,44 @@ class FfmpegRecorder:
             if line and self.on_warning is not None:
                 self.on_warning(line)
 
+    def _segment_disk_bytes(self) -> int:
+        """Sum on-disk sizes of segment files created during this recording session."""
+        suffix = self.output_path.suffix or ".ts"
+        pattern = f"{self.output_path.stem}_*{suffix}"
+        total = 0
+        try:
+            for path in self.output_path.parent.glob(pattern):
+                try:
+                    st = path.stat()
+                    if st.st_mtime >= self._started_wall - 1.0:
+                        total += st.st_size
+                except OSError:
+                    continue
+        except OSError:
+            pass
+        return total
+
     def status(self) -> RecorderStatus:
         with self._lock:
-            return RecorderStatus(
-                recording=self._status.recording and self.is_running(),
-                output_path=self._status.output_path,
-                out_time_us=self._status.out_time_us,
-                total_size_bytes=self._status.total_size_bytes,
-                bitrate_kbps=self._status.bitrate_kbps,
-                speed=self._status.speed,
-            )
+            total_size = self._status.total_size_bytes
+            recording = self._status.recording and self.is_running()
+            out_path = self._status.output_path
+            out_time_us = self._status.out_time_us
+            bitrate_kbps = self._status.bitrate_kbps
+            speed = self._status.speed
+
+        # FFmpeg's `-f segment` reports `total_size=N/A` in -progress, so sum segment files on disk.
+        if self.segment_minutes is not None and self.segment_minutes > 0 and self._started_wall > 0:
+            total_size = self._segment_disk_bytes()
+
+        return RecorderStatus(
+            recording=recording,
+            output_path=out_path,
+            out_time_us=out_time_us,
+            total_size_bytes=total_size,
+            bitrate_kbps=bitrate_kbps,
+            speed=speed,
+        )
 
     def is_running(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
